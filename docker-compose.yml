@@ -6,9 +6,9 @@ services:
       context: web
       dockerfile: Dockerfile
     volumes:
+      - ./mdfiles:/home/webuser/.mdfiles/
       - ./codex-data:/home/webuser/.codex
-      - ./codex-project:/home/webuser/.project
-      - ../.project:/var/www/.projectmanagement
+      - ../:/projectroot
       - .composer:/root/.composer
       - .log:/var/log
       - ../php:/var/www/html

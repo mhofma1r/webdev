@@ -2,6 +2,7 @@ volumes:
   mariadb:
 services:
   web:
+    image: &web-image ${COMPOSE_PROJECT_NAME}-web
     build:
       context: web
       dockerfile: Dockerfile
@@ -21,6 +22,27 @@ services:
       - 80:80
     links:
       - mariadb
+  agent:
+    profiles:
+      - agent
+    image: *web-image
+    pull_policy: never
+    network_mode: service:web
+    working_dir: /var/www/html
+    command: ["agent"]
+    environment:
+      GIT_CONFIG_SYSTEM: /etc/chow-agent.gitconfig
+    volumes:
+      - ./mdfiles:/home/webuser/.mdfiles
+      - ./codex-data:/home/webuser/.codex
+      - ../:/projectroot
+      - ../php:/var/www/html
+      - type: bind
+        source: ${CHOW_AGENT_SSH_DIR:-${XDG_STATE_HOME:-${HOME}/.local/state}/chow-dev/ssh}
+        target: /run/chow-ssh
+        read_only: true
+        bind:
+          create_host_path: false
   mariadb:
     image: mariadb:latest
     restart: on-failure

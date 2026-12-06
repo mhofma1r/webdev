@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+environment_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || exit 1
+compose=(docker compose --project-directory "$environment_dir")
+services=(web mariadb phpmyadmin)
+setup="$environment_dir/ssh-manager"
+
+while true; do
+    printf '\n%s\n' 'CHOW development' \
+        '1) Start services' \
+        '2) Stop services' \
+        '3) Open Codex' \
+        '4) Provision or show SSH key' \
+        '5) Import SSH key from the existing web container' \
+        '6) Rotate SSH key' \
+        'q) Quit'
+    printf '%s' 'Choose an action [1-6, q] ' >&2
+
+    if ! read -r action; then
+        printf '\n'
+        exit 0
+    fi
+
+    case "$action" in
+        1) "${compose[@]}" up --detach --no-recreate "${services[@]}" ;;
+        2) "${compose[@]}" stop "${services[@]}" ;;
+        3) "${compose[@]}" run --rm --no-deps agent ;;
+        4)
+            if "$setup"; then
+                printf '%s\n' 'Enroll new keys under Settings > Repository > Deploy keys in CHOW.' \
+                    'Grant write access to the key.'
+            fi
+            ;;
+        5) "$setup" --from-web ;;
+        6) "$setup" --rotate ;;
+        q|Q) exit 0 ;;
+        *) printf '%s\n' 'Choose a number from the menu, or q to quit.' >&2 ;;
+    esac
+done

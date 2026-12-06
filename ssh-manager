@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+fail() {
+    printf '%s\n' "$*" >&2
+    exit 1
+}
+
+usage="Usage: $0 [--from-web | --rotate]"
+(( $# <= 1 )) || fail "$usage"
+
+action=${1:-}
+case "$action" in
+    ''|--from-web|--rotate) ;;
+    -h|--help) printf '%s\n' "$usage"; exit 0 ;;
+    *) fail "$usage" ;;
+esac
+
+if [[ $(id -u) != 1000 ]]; then
+    fail 'Run this as the Docker host user with UID 1000, which matches webuser in the image.'
+fi
+
+environment_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+project_dir=$(realpath -- "$environment_dir/..")
+key_dir=${CHOW_AGENT_SSH_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/chow-dev/ssh}
+
+if [[ "$key_dir" != /* ]]; then
+    fail 'CHOW_AGENT_SSH_DIR must be an absolute path on the Docker host.'
+fi
+
+key_dir=$(realpath -m -- "$key_dir")
+case "$key_dir" in
+    /|"$project_dir"|"$project_dir"/*)
+        fail 'Choose a dedicated SSH state directory outside the project checkout.'
+        ;;
+esac
+
+if [[ ! -d "$key_dir" ]]; then
+    mkdir -p -- "$key_dir"
+fi
+
+if [[ $(stat -c '%u:%a' -- "$key_dir") != 1000:700 ]]; then
+    fail "SSH state directory must be owned by UID 1000 and have mode 700: $key_dir"
+fi
+
+identity="$key_dir/identity"
+
+exec {key_lock}<"$key_dir"
+flock -xn "$key_lock" || fail 'Another SSH key setup or rotation is running.'
+
+require_identity() {
+    local file=$1
+
+    if [[ -L "$file" || ! -f "$file" || $(stat -c '%u:%a' -- "$file") != 1000:600 ]]; then
+        fail "SSH identity must be a regular file owned by UID 1000 with mode 600: $file"
+    fi
+}
+
+provision_identity() (
+    local target=$1
+    local source=$2
+    local staging_dir
+
+    if [[ -e "$target" || -L "$target" ]]; then
+        return
+    fi
+
+    staging_dir=$(mktemp -d -- "$key_dir/.setup.XXXXXX")
+    trap 'rm -f -- "$staging_dir/identity" "$staging_dir/identity.pub"; rmdir -- "$staging_dir"' EXIT
+
+    if [[ "$source" == --from-web ]]; then
+        docker compose --project-directory "$environment_dir" exec -T web \
+            cat /home/webuser/.ssh/id_rsa > "$staging_dir/identity"
+    else
+        ssh-keygen -q -t ed25519 -N '' -C 'CHOW development agent' -f "$staging_dir/identity"
+    fi
+
+    ssh-keygen -y -P '' -f "$staging_dir/identity" > /dev/null
+    ln -T -- "$staging_dir/identity" "$target"
+)
+
+check_write_access() {
+    local candidate=$1
+    # OpenSSH expands these paths after parsing its options.
+    # shellcheck disable=SC2016
+    local ssh_command=(
+        'ssh -F /dev/null -o BatchMode=yes -o ConnectTimeout=10'
+        '-o IdentitiesOnly=yes -o IdentityAgent=none'
+        '-o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519 -o UpdateHostKeys=no'
+        '-o GlobalKnownHostsFile=none -o "UserKnownHostsFile=\${CHOW_ROTATION_KNOWN_HOSTS}"'
+        '-o "IdentityFile=\${CHOW_ROTATION_IDENTITY}"'
+    )
+
+    CHOW_ROTATION_IDENTITY="$candidate" \
+    CHOW_ROTATION_KNOWN_HOSTS="$environment_dir/web/.conf/chow-known-hosts" \
+    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_COUNT=0 \
+    GIT_TERMINAL_PROMPT=0 GIT_SSH_VARIANT=ssh GIT_SSH_COMMAND="${ssh_command[*]}" \
+        timeout 30s git -C "$project_dir" push --quiet --dry-run --no-verify --recurse-submodules=no \
+            ssh://git@gitlab.hofmair.net/games/chow.git "HEAD:refs/heads/feature/chow-key-check-$BASHPID"
+}
+
+rotate_identity() {
+    local pending_identity="$key_dir/identity.next"
+    local previous_fingerprint confirmation
+
+    [[ -e "$identity" || -L "$identity" ]] || fail 'Provision or import an SSH identity before rotating it.'
+    require_identity "$identity"
+    previous_fingerprint=$(ssh-keygen -y -P '' -f "$identity" | ssh-keygen -lf -)
+
+    provision_identity "$pending_identity" ''
+    require_identity "$pending_identity"
+    printf '%s\n' 'Add this public key under Settings > Repository > Deploy keys in CHOW.' \
+        'Grant write access to the replacement.' >&2
+    ssh-keygen -y -P '' -f "$pending_identity"
+    printf '\n%s\n' 'Keep the current deploy key enabled until the replacement is active.' >&2
+    printf '%s' 'Check and activate the replacement? [y/N] ' >&2
+
+    if ! read -r confirmation || [[ "$confirmation" != [yY] ]]; then
+        printf '%s\n' 'The replacement is staged. Choose Rotate again when it has GitLab access.'
+        return
+    fi
+
+    if ! check_write_access "$pending_identity"; then
+        fail 'GitLab write check failed. The current key is still active and the replacement remains staged.'
+    fi
+
+    mv -fT -- "$pending_identity" "$identity"
+    printf '\n%s\n%s\n' 'Replacement active. Remove the old key from CHOW in GitLab using this fingerprint.' "$previous_fingerprint"
+}
+
+if [[ "$action" == --rotate ]]; then
+    rotate_identity
+    exit 0
+fi
+
+provision_identity "$identity" "$action"
+require_identity "$identity"
+printf '%s\n' 'Public key for CHOW GitLab access' >&2
+ssh-keygen -y -P '' -f "$identity"

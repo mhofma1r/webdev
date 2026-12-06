@@ -1,0 +1,13 @@
+**
+!Dockerfile
+!agent
+!.conf/
+!.conf/apache2.conf
+!.conf/envvars
+!.conf/chow-agent.gitconfig
+!.conf/chow-ssh.conf
+!.conf/chow-known-hosts
+!.conf/php/
+!.conf/php/8.3/
+!.conf/php/8.3/mods-available/
+!.conf/php/8.3/mods-available/xdebug.ini

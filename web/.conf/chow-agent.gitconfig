@@ -1,0 +1,4 @@
+[url "git@chow-gitlab:games/chow.git"]
+    insteadOf = https://gitlab.hofmair.net/games/chow.git
+    insteadOf = git@gitlab.hofmair.net:games/chow.git
+    insteadOf = ssh://git@gitlab.hofmair.net/games/chow.git
